@@ -3,6 +3,8 @@
 // 1. бере вивантаження 1С (<goods>) і зберігає копію в api/data/imports/:
 //    --source=ТЕКА — прямо з диска, з теки, куди 1С заливає файли по FTP (products_full.XML + photo/);
 //    без --source — одним запитом за посиланням 'feed' з config.php (старий режим, через сайт джерела);
+//    інші бази 1С — теки-сусіди «<тека>+Назва» (files+Interfood) або --extra-source=ТЕКА: їхні товари
+//    дописуються до основних, дублікати основної (той самий UUID чи штрихкод) пропускаються (merge_feeds);
 // 2. перетворює його в каталог — той самий алгоритм, що src/importer/feed-to-catalog.ts
 //    (змінюючи щось тут, змініть і там; перевірка збігу — docs/hosting.md). Результат як є лягає
 //    в api/data/catalog-base.json, а data/products.json = він + правки менеджерів з адмінки (lib/catalog.php);
@@ -12,7 +14,7 @@
 // 4. оновлює sitemap.xml і data/catalog-status.json, прибирає старі теки сторінок товарів;
 // 5. якщо щось пішло не так — каталог лишається попередній, на FORM_TO_EMAIL іде лист.
 //
-// php update-catalog.php [--source=ТЕКА] [--dry-run] [--feed=файл] [--image-base=URL] [--no-images] [--now=ISO]
+// php update-catalog.php [--source=ТЕКА [--extra-source=ТЕКА ...]] [--dry-run] [--feed=файл] [--image-base=URL] [--no-images] [--now=ISO]
 // Лише з командного рядка; з браузера закрито (тут і в api/.htaccess). Сумісно з PHP 7.4+.
 
 declare(strict_types=1);
@@ -55,13 +57,17 @@ exit(main(array_slice($argv, 1)));
 
 function main(array $args): int
 {
-    $opt = ['dry-run' => false, 'no-images' => false, 'source' => '', 'feed' => '', 'image-base' => '', 'now' => ''];
+    $opt = ['dry-run' => false, 'no-images' => false, 'source' => '', 'extra-source' => [], 'feed' => '', 'image-base' => '', 'now' => ''];
     foreach ($args as $arg) {
         if (!preg_match('/^--([a-z-]+)(?:=(.*))?$/', $arg, $m) || !array_key_exists($m[1], $opt)) {
             fwrite(STDERR, "Невідомий параметр $arg\n");
             return 2;
         }
-        $opt[$m[1]] = isset($m[2]) ? $m[2] : true;
+        if ($m[1] === 'extra-source') {
+            $opt['extra-source'][] = (string) ($m[2] ?? ''); // можна кілька разів
+        } else {
+            $opt[$m[1]] = isset($m[2]) ? $m[2] : true;
+        }
     }
     $dry = $opt['dry-run'] === true;
 
@@ -88,6 +94,9 @@ function main(array $args): int
         $sourceDir = null;
         $feedTime = null;
         $stale = null;
+        $sources = null;        // звіт по базах 1С, коли їх кілька
+        $photoDirs = null;      // ключ джерела → тека photo/
+        $sourceWarnings = [];   // проблеми додаткових баз (основний каталог через них не зупиняється)
         if ($opt['feed'] !== '') {
             $text = @file_get_contents((string) $opt['feed']);
             if ($text === false) {
@@ -95,9 +104,16 @@ function main(array $args): int
             }
         } elseif ($opt['source'] !== '') {
             $sourceDir = rtrim((string) $opt['source'], '/');
-            [$text, $feedTime] = read_local_feed($sourceDir, $dry);
+            [$text, $feedTime] = read_local_feed($sourceDir, $dry ? null : IMPORTS_DIR);
             if ($now->getTimestamp() - $feedTime > FEED_STALE_SEC) {
                 $stale = 'Файл 1С не оновлювався з ' . date('d.m.Y H:i', $feedTime) . ' — каталог зібрано з нього. Перевірте вивантаження з 1С.';
+            }
+            // Інші бази 1С: теки-сусіди «files+Назва» (або --extra-source) — товари додаються до основних
+            $extraDirs = $opt['extra-source'] ? array_map(function ($d) {
+                return rtrim($d, '/');
+            }, $opt['extra-source']) : sibling_sources($sourceDir);
+            if ($extraDirs) {
+                [$text, $sources, $photoDirs, $sourceWarnings] = add_extra_sources($text, $sourceDir, $extraDirs, $now, $dry);
             }
         } else {
             $sourceUrl = trim((string) ($config['feed'] ?? ''));
@@ -114,7 +130,7 @@ function main(array $args): int
 
         $images = null;
         if ($opt['no-images'] !== true && $sourceDir !== null && $opt['image-base'] === '') {
-            $images = local_photos($catalog, "$sourceDir/photo", $dry);
+            $images = local_photos($catalog, $photoDirs ?? ['' => "$sourceDir/photo"], $dry);
         } elseif ($opt['no-images'] !== true && $imageBase !== null) {
             $images = localize_images($catalog, $imageBase, $dry);
         }
@@ -146,11 +162,22 @@ function main(array $args): int
         if ($feedTime !== null) {
             $summary .= '; файл 1С від ' . date('d.m.Y H:i', $feedTime);
         }
+        if ($sources !== null) {
+            $summary .= '; бази 1С: ' . implode(', ', array_map(function ($s) {
+                return $s['key'] === ''
+                    ? "{$s['name']} {$s['products']}"
+                    : "{$s['name']} " . ($s['ok'] ? "+{$s['added']} (дублікатів {$s['duplicates']}" . ($s['fallback'] ? ', з копії' : '') . ')' : 'пропущено');
+            }, $sources));
+        }
+        $notice = implode(' ', array_filter(array_merge([$stale], $sourceWarnings))) ?: null;
 
         if ($dry) {
             echo "Перевірка без змін: $summary\n";
             // Крон не показує вивід, тож перевірку видно в журналі
-            log_line("ПЕРЕВІРКА: $summary" . ($stale !== null ? "; УВАГА: $stale" : ''));
+            log_line("ПЕРЕВІРКА: $summary" . ($notice !== null ? "; УВАГА: $notice" : ''));
+            if ($notice !== null) {
+                echo "УВАГА: $notice\n";
+            }
         } else {
             write_atomic(BASE_CATALOG, json_out($catalog));
             $public = publish_catalog($catalog, (string) ($config['site'] ?? 'https://lvivimport.com'));
@@ -168,13 +195,14 @@ function main(array $args): int
                 'images' => $images,
                 'source' => $sourceDir !== null ? '1c-folder' : ($sourceUrl !== null ? 'url' : 'file'),
                 'feedAt' => $feedTime !== null ? iso((new DateTimeImmutable())->setTimestamp($feedTime)) : null,
-                'message' => $stale,
-            ]);
-            log_line("OK: $summary" . ($report['warnings'] ? '; попереджень: ' . count($report['warnings']) : '') . ($stale !== null ? "; УВАГА: $stale" : ''));
+                'message' => $notice,
+            ] + ($sources !== null ? ['sources' => $sources] : []));
+            log_line("OK: $summary" . ($report['warnings'] ? '; попереджень: ' . count($report['warnings']) : '') . ($notice !== null ? "; УВАГА: $notice" : ''));
             echo "Каталог оновлено: $summary\n";
-            if ($stale !== null) {
+            if ($notice !== null) {
                 $host = (string) (parse_url((string) ($config['site'] ?? ''), PHP_URL_HOST) ?: 'demo.lvivimport.com');
-                notify($config, $stale, strpos($host, 'demo.') === 0 ? 'Файл 1С для демосайту не оновлюється' : "Файл 1С для $host не оновлюється");
+                notify($config, $notice, strpos($host, 'demo.') === 0 ? 'Файл 1С для демосайту не оновлюється'
+                    : ($sourceWarnings ? "Файли 1С для $host: потрібна увага" : "Файл 1С для $host не оновлюється"));
             }
         }
         foreach (array_slice($report['warnings'], 0, 20) as $w) {
@@ -720,16 +748,17 @@ function download_feed(string $url, bool $dry): string
     return $text;
 }
 
-// Копія вивантаження в api/data/imports/: остання — products_full.xml, плюс KEEP_FEEDS датованих
-function save_feed_copy(string $text): void
+// Копія вивантаження в api/data/imports/ (додаткові бази — у imports/<ключ>/): остання — products_full.xml,
+// плюс KEEP_FEEDS датованих
+function save_feed_copy(string $text, string $dir = IMPORTS_DIR): void
 {
-    if (!is_dir(IMPORTS_DIR) && !@mkdir(IMPORTS_DIR, 0755, true)) {
-        throw new FeedError('Не вдалося створити теку ' . IMPORTS_DIR);
+    if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
+        throw new FeedError('Не вдалося створити теку ' . $dir);
     }
-    $saved = IMPORTS_DIR . '/products_full-' . date('Y-m-d_His') . '.xml';
+    $saved = $dir . '/products_full-' . date('Y-m-d_His') . '.xml';
     write_atomic($saved, $text);
-    @copy($saved, IMPORTS_DIR . '/products_full.xml');
-    $copies = glob(IMPORTS_DIR . '/products_full-*.xml') ?: [];
+    @copy($saved, $dir . '/products_full.xml');
+    $copies = glob($dir . '/products_full-*.xml') ?: [];
     rsort($copies);
     foreach (array_slice($copies, KEEP_FEEDS) as $old) {
         @unlink($old);
@@ -738,7 +767,8 @@ function save_feed_copy(string $text): void
 
 // Вивантаження з теки, куди 1С заливає файли по FTP (products_full.XML; регістр назви не важливий).
 // Повертає [текст, час зміни файла]. Якщо файл щойно змінювався — чекає, поки 1С його доллє.
-function read_local_feed(string $dir, bool $dry): array
+// $copyDir — куди зберегти копію (null — не зберігати: перевірка або файл ще треба перевірити).
+function read_local_feed(string $dir, ?string $copyDir): array
 {
     if (!is_dir($dir)) {
         throw new FeedError("Немає теки 1С $dir (або PHP не має до неї доступу)");
@@ -769,28 +799,267 @@ function read_local_feed(string $dir, bool $dry): array
     if ((int) @filemtime($path) !== $mtime) {
         throw new FeedError('Файл 1С змінювався під час читання — спробуйте пізніше');
     }
-    if (!$dry) {
-        save_feed_copy($text);
+    if ($copyDir !== null) {
+        save_feed_copy($text, $copyDir);
     }
     return [$text, $mtime];
+}
+
+// ---------- Кілька баз 1С: основна (--source) + додаткові (теки «files+Назва») ----------
+
+// Теки-сусіди основної з назвою «<основна>+<Назва>», напр. files+Interfood
+function sibling_sources(string $sourceDir): array
+{
+    $dirs = [];
+    $base = basename($sourceDir);
+    foreach (scandir(dirname($sourceDir)) ?: [] as $name) {
+        if (strpos($name, "$base+") === 0 && strlen($name) > strlen($base) + 1 && is_dir(dirname($sourceDir) . "/$name")) {
+            $dirs[] = dirname($sourceDir) . "/$name";
+        }
+    }
+    sort($dirs);
+    return $dirs;
+}
+
+// Читає додаткові бази й дописує їхні товари в основне вивантаження.
+// Повертає [злитий текст, звіт по базах, ключ → тека photo/, попередження].
+// Зламана чи відсутня база не зупиняє оновлення: береться її остання вдала копія або вона пропускається.
+function add_extra_sources(string $mainText, string $mainDir, array $dirs, DateTimeImmutable $now, bool $dry): array
+{
+    $photoDirs = ['' => "$mainDir/photo"];
+    $warnings = [];
+    $extras = [];
+    $meta = [];
+    foreach ($dirs as $i => $dir) {
+        $name = basename($dir);
+        $label = preg_match('/\+(.+)$/', $name, $m) ? $m[1] : $name;
+        $key = preg_replace('/[^a-z0-9]/', '', slugify($label)) ?: 'src' . ($i + 1);
+        while (isset($photoDirs[$key])) {
+            $key .= 'x';
+        }
+        $copyDir = IMPORTS_DIR . "/$key";
+        $entry = ['key' => $key, 'name' => $label, 'ok' => false, 'products' => 0, 'added' => 0, 'duplicates' => 0, 'categories' => 0, 'fallback' => false, 'feedAt' => null];
+        $xml = null;
+        try {
+            [$text, $mtime] = read_local_feed($dir, null);
+            $xml = load_goods($text);
+            if (!$dry) {
+                save_feed_copy($text, $copyDir); // лише перевірений файл стає запасною копією
+            }
+            $entry['feedAt'] = iso((new DateTimeImmutable())->setTimestamp($mtime));
+            if ($now->getTimestamp() - $mtime > FEED_STALE_SEC) {
+                $warnings[] = "Файл 1С $label не оновлювався з " . date('d.m.Y H:i', $mtime) . '.';
+            }
+        } catch (Throwable $e) {
+            $copy = "$copyDir/products_full.xml";
+            $text = is_file($copy) ? (string) @file_get_contents($copy) : '';
+            $xml = $text !== '' ? load_goods($text, false) : null;
+            if ($xml !== null) {
+                $entry['fallback'] = true;
+                $entry['feedAt'] = iso((new DateTimeImmutable())->setTimestamp((int) filemtime($copy)));
+                $warnings[] = "$label: {$e->getMessage()} — товари $label взято з останньої вдалої копії.";
+            } else {
+                $warnings[] = "$label: {$e->getMessage()} — товари $label пропущено.";
+            }
+        }
+        if ($xml !== null) {
+            $entry['ok'] = true;
+            $extras[] = ['key' => $key, 'xml' => $xml];
+            $photoDirs[$key] = "$dir/photo";
+        }
+        $meta[] = $entry;
+    }
+
+    try {
+        [$merged, $stats, $mainCount] = merge_feeds($mainText, $extras);
+    } catch (Throwable $e) {
+        $warnings[] = $e->getMessage() . ' — оновлено лише з основної 1С.';
+        $merged = $mainText;
+        $stats = [];
+        $mainCount = null;
+        $photoDirs = ['' => "$mainDir/photo"];
+        foreach ($meta as &$entry) {
+            $entry['ok'] = false;
+        }
+        unset($entry);
+    }
+    foreach ($meta as &$entry) {
+        if (isset($stats[$entry['key']])) {
+            $entry = array_merge($entry, $stats[$entry['key']]);
+            if ($entry['duplicateCodes']) {
+                log_line("$entry[name]: пропущено дублікати основної 1С: " . implode(', ', array_slice($entry['duplicateCodes'], 0, 50)));
+            }
+        }
+        unset($entry['duplicateCodes']);
+    }
+    unset($entry);
+    $sources = array_merge([['key' => '', 'name' => basename($mainDir), 'ok' => true, 'products' => $mainCount]], $meta);
+    return [$merged, $sources, $photoDirs, $warnings];
+}
+
+// Розбирає вивантаження <goods>; $throw = false — повертає null замість помилки
+function load_goods(string $text, bool $throw = true): ?SimpleXMLElement
+{
+    libxml_use_internal_errors(true);
+    $flags = LIBXML_NONET | LIBXML_NOCDATA | LIBXML_COMPACT | (defined('LIBXML_PARSEHUGE') ? LIBXML_PARSEHUGE : 0);
+    $xml = simplexml_load_string($text, 'SimpleXMLElement', $flags);
+    libxml_clear_errors();
+    if ($xml === false || $xml->getName() !== 'goods' || !isset($xml->products)) {
+        if ($throw) {
+            throw new FeedError('файл 1С некоректний (не XML вивантаження <goods>)');
+        }
+        return null;
+    }
+    return $xml;
+}
+
+// Штрихкод для пошуку дублікатів: лише цифри (1С іноді дописує апостроф), коротші за 8 — не штрихкод
+function barcode_key(?string $barcode): ?string
+{
+    $digits = preg_replace('/\D/', '', (string) $barcode);
+    return strlen($digits) >= 8 ? $digits : null;
+}
+
+// Ключ категорії для злиття: батьківська категорія + назва без номера, регістру й зайвих пробілів
+function category_key(?string $parentId, string $rawName): string
+{
+    return ($parentId ?? '') . '|' . mb_strtolower(category_name($rawName)[0], 'UTF-8');
+}
+
+// Дописує категорії й товари додаткових баз в основне вивантаження (сам текст основного не змінюється):
+// - категорія з тим самим ID чи тією ж назвою (на тому ж рівні) — спільна, нова — додається;
+// - товар з тим самим UUID чи штрихкодом, що вже є (в основній або попередній базі), — пропускається;
+// - фото отримують префікс «<ключ>--»: коди різних баз 1С можуть збігатися.
+// Повертає [текст, ключ → звіт, товарів в основній базі].
+function merge_feeds(string $mainText, array $extras): array
+{
+    $main = load_goods($mainText, false);
+    if ($main === null) {
+        return [$mainText, [], 0]; // основний файл зламаний — про це скаже feed_to_catalog
+    }
+    $catIds = [];
+    $catByKey = [];
+    foreach (children($main->categories, 'cat') as $c) {
+        $id = str($c->category_id);
+        if ($id !== null) {
+            $catIds[$id] = true;
+            $catByKey[category_key(str($c->parent_id), str($c->name) ?? '')] = $id;
+        }
+    }
+    $uuids = [];
+    $barcodes = [];
+    $mainCount = 0;
+    foreach (children($main->products, 'product') as $p) {
+        $mainCount++;
+        $uuids[(string) str($p->uuid)] = true;
+        if (($b = barcode_key(str($p->barcode))) !== null) {
+            $barcodes[$b] = true;
+        }
+    }
+
+    $catXml = '';
+    $productXml = '';
+    $stats = [];
+    foreach ($extras as $extra) {
+        $key = $extra['key'];
+        $s = ['products' => 0, 'added' => 0, 'duplicates' => 0, 'categories' => 0, 'duplicateCodes' => []];
+        // Категорії — від верхніх до вкладених, щоб батьківська вже була зіставлена
+        $cats = children($extra['xml']->categories, 'cat');
+        usort($cats, function ($a, $b) {
+            return (int) str($a->level) <=> (int) str($b->level);
+        });
+        $map = [];
+        foreach ($cats as $c) {
+            $id = str($c->category_id);
+            if ($id === null) {
+                continue;
+            }
+            $parent = str($c->parent_id);
+            $parent = $parent !== null ? ($map[$parent] ?? $parent) : null;
+            $ckey = category_key($parent, str($c->name) ?? '');
+            if (isset($catIds[$id])) {
+                $map[$id] = $id;
+            } elseif (isset($catByKey[$ckey])) {
+                $map[$id] = $catByKey[$ckey];
+            } else {
+                $map[$id] = $id;
+                if ($parent !== null && $parent !== str($c->parent_id)) {
+                    $c->parent_id = $parent;
+                }
+                $catIds[$id] = true;
+                $catByKey[$ckey] = $id;
+                $catXml .= "\n\t\t" . $c->asXML();
+                $s['categories']++;
+            }
+        }
+        foreach (children($extra['xml']->products, 'product') as $p) {
+            $s['products']++;
+            $uuid = (string) str($p->uuid);
+            $barcode = barcode_key(str($p->barcode));
+            if (($uuid !== '' && isset($uuids[$uuid])) || ($barcode !== null && isset($barcodes[$barcode]))) {
+                $s['duplicates']++;
+                $s['duplicateCodes'][] = (string) (str($p->code) ?? $uuid);
+                continue;
+            }
+            $uuids[$uuid] = true;
+            if ($barcode !== null) {
+                $barcodes[$barcode] = true;
+            }
+            $cid = str($p->category_id);
+            if ($cid !== null && isset($map[$cid]) && $map[$cid] !== $cid) {
+                $p->category_id = $map[$cid];
+            }
+            foreach (children($p->images, 'image') as $img) {
+                $files = [];
+                foreach (explode(',', str($img) ?? '') as $f) {
+                    $f = js_trim($f);
+                    if ($f !== '') {
+                        $files[] = preg_match('~^https?://~i', $f) ? $f : "$key--$f";
+                    }
+                }
+                $img[0] = implode(',', $files);
+            }
+            $productXml .= "\n\t\t" . $p->asXML();
+            $s['added']++;
+        }
+        $stats[$key] = $s;
+    }
+
+    $catEnd = strpos($mainText, '</categories>');
+    $productEnd = strrpos($mainText, '</products>');
+    if ($catXml !== '' && $catEnd === false || $productXml !== '' && $productEnd === false) {
+        throw new FeedError('Не вдалося додати товари інших баз 1С: в основному файлі немає блоку категорій чи товарів');
+    }
+    // Спершу товари (вони далі в тексті), тоді категорії — так позиції не зсуваються
+    if ($productXml !== '') {
+        $mainText = substr_replace($mainText, $productXml . "\n\t", $productEnd, 0);
+    }
+    if ($catXml !== '') {
+        $mainText = substr_replace($mainText, $catXml . "\n\t", $catEnd, 0);
+    }
+    return [$mainText, $stats, $mainCount];
 }
 
 // Фото з теки photo/ 1С → images_backup/ демосайту під назвою з каталогу (<код>-<N>.jpeg).
 // 1С щоночі переливає всі фото, тому зміну видно лише за вмістом: sha1 оригіналу пишеться в
 // api/data/photos.json, і фото переробляється, тільки коли оригінал інший.
 // Оригіналу немає — лишається попереднє фото, а якщо й його немає — товар показується без фото.
-function local_photos(array &$catalog, string $photoDir, bool $dry): array
+// Кілька баз 1С: $photoDirs — ключ → тека photo/ ('' — основна); фото додаткової бази мають префікс «<ключ>--».
+function local_photos(array &$catalog, array $photoDirs, bool $dry): array
 {
-    if (!is_dir($photoDir)) {
-        throw new FeedError("Немає теки з фото $photoDir");
+    if (!is_dir($photoDirs[''])) {
+        throw new FeedError("Немає теки з фото {$photoDirs['']}");
     }
     if (!$dry && !is_dir(IMAGES_DIR) && !@mkdir(IMAGES_DIR, 0755, true)) {
         throw new FeedError('Не вдалося створити теку ' . IMAGES_DIR);
     }
-    $index = [];
-    foreach (scandir($photoDir) ?: [] as $name) {
-        if ($name[0] !== '.' && is_file("$photoDir/$name")) {
-            $index[strtolower($name)] = $name;
+    $indexes = [];
+    foreach ($photoDirs as $key => $dir) {
+        $indexes[$key] = [];
+        foreach (is_dir($dir) ? (scandir($dir) ?: []) : [] as $name) {
+            if ($name[0] !== '.' && is_file("$dir/$name")) {
+                $indexes[$key][strtolower($name)] = $name;
+            }
         }
     }
     $manifest = read_json(PHOTO_MANIFEST) ?? [];
@@ -811,7 +1080,9 @@ function local_photos(array &$catalog, string $photoDir, bool $dry): array
                 $stats['total']++;
                 $result[$file] = false;
                 $target = IMAGES_DIR . "/$file";
-                $source = preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*$/D', $file) ? source_photo($index, $file) : null;
+                $key = preg_match('/^([a-z0-9]+)--/', $file, $km) && isset($photoDirs[$km[1]]) ? $km[1] : '';
+                $photoDir = $photoDirs[$key];
+                $source = preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*$/D', $file) ? source_photo($indexes[$key], $file, $key === '' ? '' : "$key--") : null;
                 if ($source === null) {
                     $stats['missing']++;
                     if (valid_image($target)) {
@@ -865,15 +1136,19 @@ function local_photos(array &$catalog, string $photoDir, bool $dry): array
     return $stats;
 }
 
-// Оригінал у photo/: назва з вивантаження (00-…-1.jpg / .png / .jpeg), інакше та сама основа з іншим розширенням
-function source_photo(array $index, string $file): ?string
+// Оригінал у photo/: назва з вивантаження (00-…-1.jpg / .png / .jpeg), інакше та сама основа з іншим розширенням.
+// $prefix — префікс додаткової бази («interfood--»): у її теці photo/ файли лежать без нього.
+function source_photo(array $index, string $file, string $prefix = ''): ?string
 {
+    $strip = function (string $name) use ($prefix): string {
+        return $prefix !== '' && strpos($name, $prefix) === 0 ? substr($name, strlen($prefix)) : $name;
+    };
     $candidates = [];
     $original = original_image($file);
     if ($original !== null) {
-        $candidates[] = $original;
+        $candidates[] = $strip($original);
     }
-    $base = preg_replace('/\.[A-Za-z]+$/D', '', $file);
+    $base = preg_replace('/\.[A-Za-z]+$/D', '', $strip($file));
     foreach (['jpg', 'jpeg', 'png', 'webp'] as $ext) {
         $candidates[] = "$base.$ext";
     }
