@@ -15,6 +15,7 @@ const PHOTO_QUALITY = 82;
 const STATIC_PAGES = ['', '/catalog', '/promo', '/new-products', '/popular', '/brands', '/about', '/reviews', '/contacts',
     '/payment-and-delivery', '/exchange-and-return', '/terms-of-use', '/privacy-policy'];
 const BASE_CATALOG = DATA_DIR . '/catalog-base.json';
+const PRODUCT_SOURCES = DATA_DIR . '/product-sources.json'; // UUID товару іншої бази 1С → її назва (Interfood)
 const ADMIN_DIR = DATA_DIR . '/admin';
 const OVERRIDES_FILE = ADMIN_DIR . '/overrides.json';
 const CATALOG_LOCK = DATA_DIR . '/update-catalog.lock';

@@ -97,6 +97,7 @@ function main(array $args): int
         $sources = null;        // звіт по базах 1С, коли їх кілька
         $photoDirs = null;      // ключ джерела → тека photo/
         $sourceWarnings = [];   // проблеми додаткових баз (основний каталог через них не зупиняється)
+        $productSource = [];    // UUID товару додаткової бази → її назва
         if ($opt['feed'] !== '') {
             $text = @file_get_contents((string) $opt['feed']);
             if ($text === false) {
@@ -113,7 +114,7 @@ function main(array $args): int
                 return rtrim($d, '/');
             }, $opt['extra-source']) : sibling_sources($sourceDir);
             if ($extraDirs) {
-                [$text, $sources, $photoDirs, $sourceWarnings] = add_extra_sources($text, $sourceDir, $extraDirs, $now, $dry);
+                [$text, $sources, $photoDirs, $sourceWarnings, $productSource] = add_extra_sources($text, $sourceDir, $extraDirs, $now, $dry);
             }
         } else {
             $sourceUrl = trim((string) ($config['feed'] ?? ''));
@@ -180,6 +181,10 @@ function main(array $args): int
             }
         } else {
             write_atomic(BASE_CATALOG, json_out($catalog));
+            // З якої бази 1С товар — для адмінки (окремо від каталогу, щоб той лишався як з однієї 1С)
+            if ($productSource || is_file(PRODUCT_SOURCES)) {
+                write_atomic(PRODUCT_SOURCES, json_out((object) $productSource));
+            }
             $public = publish_catalog($catalog, (string) ($config['site'] ?? 'https://lvivimport.com'));
             write_status([
                 'ok' => true,
@@ -883,18 +888,22 @@ function add_extra_sources(string $mainText, string $mainDir, array $dirs, DateT
         }
         unset($entry);
     }
+    $productSource = []; // UUID товару → назва бази (для позначки в адмінці)
     foreach ($meta as &$entry) {
         if (isset($stats[$entry['key']])) {
             $entry = array_merge($entry, $stats[$entry['key']]);
             if ($entry['duplicateCodes']) {
                 log_line("$entry[name]: пропущено дублікати основної 1С: " . implode(', ', array_slice($entry['duplicateCodes'], 0, 50)));
             }
+            foreach ($entry['uuids'] as $uuid) {
+                $productSource[$uuid] = $entry['name'];
+            }
         }
-        unset($entry['duplicateCodes']);
+        unset($entry['duplicateCodes'], $entry['uuids']);
     }
     unset($entry);
     $sources = array_merge([['key' => '', 'name' => basename($mainDir), 'ok' => true, 'products' => $mainCount]], $meta);
-    return [$merged, $sources, $photoDirs, $warnings];
+    return [$merged, $sources, $photoDirs, $warnings, $productSource];
 }
 
 // Розбирає вивантаження <goods>; $throw = false — повертає null замість помилки
@@ -962,7 +971,7 @@ function merge_feeds(string $mainText, array $extras): array
     $stats = [];
     foreach ($extras as $extra) {
         $key = $extra['key'];
-        $s = ['products' => 0, 'added' => 0, 'duplicates' => 0, 'categories' => 0, 'duplicateCodes' => []];
+        $s = ['products' => 0, 'added' => 0, 'duplicates' => 0, 'categories' => 0, 'duplicateCodes' => [], 'uuids' => []];
         // Категорії — від верхніх до вкладених, щоб батьківська вже була зіставлена
         $cats = children($extra['xml']->categories, 'cat');
         usort($cats, function ($a, $b) {
@@ -1021,6 +1030,7 @@ function merge_feeds(string $mainText, array $extras): array
             }
             $productXml .= "\n\t\t" . $p->asXML();
             $s['added']++;
+            $s['uuids'][] = $uuid;
         }
         $stats[$key] = $s;
     }

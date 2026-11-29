@@ -19,7 +19,8 @@ export type Override = {
 };
 export type AdminUser = { login: string; name: string; role: "owner" | "manager"; createdAt: string | null; lastLoginAt: string | null };
 export type MeResponse = { user: AdminUser | null; setupNeeded: boolean; setupAvailable: boolean };
-export type ListResponse = { catalog: CatalogData; overrides: Record<string, Override> };
+// sources: UUID товару з іншої бази 1С → її назва (Interfood); товарів основної 1С тут немає
+export type ListResponse = { catalog: CatalogData; overrides: Record<string, Override>; sources: Record<string, string> };
 export type HistoryEntry = { time: string; login: string; name: string; action: string; sku?: string; product?: string; changes?: string[] };
 
 export class AdminError extends Error {

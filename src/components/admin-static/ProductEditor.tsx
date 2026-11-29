@@ -68,12 +68,13 @@ type Props = {
   catalog: CatalogData;
   product: SnapshotProduct;
   override: Override | undefined;
+  source?: string; // назва іншої бази 1С (Interfood); немає — основна 1С
   onSaved: (o: Override | null) => void;
   onClose: () => void;
   onAuthLost: () => void;
 };
 
-export function ProductEditor({ catalog, product, override, onSaved, onClose, onAuthLost }: Props) {
+export function ProductEditor({ catalog, product, override, source, onSaved, onClose, onAuthLost }: Props) {
   const [draft, setDraft] = useState<Draft>(() => draftOf(override));
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -176,6 +177,7 @@ export function ProductEditor({ catalog, product, override, onSaved, onClose, on
           <div>
             <h2 className="text-xl font-extrabold leading-snug">{preview.name}</h2>
             <p className="text-sm text-muted">
+              {source && <span className="mr-1.5 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-700">{source}</span>}
               Код 1С {product.sku} · штрихкод {product.barcode ?? "—"} · {product.inStock ? "в наявності" : "під замовлення"}
               {override?.updatedAt && ` · змінено ${formatTime(override.updatedAt)} (${override.updatedBy})`}
             </p>

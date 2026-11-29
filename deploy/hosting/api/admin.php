@@ -471,7 +471,7 @@ switch ($action) {
         if ($base === null) {
             fail('Каталог ще не зібрано', 503);
         }
-        reply(200, ['ok' => true, 'catalog' => $base, 'overrides' => (object) read_overrides()]);
+        reply(200, ['ok' => true, 'catalog' => $base, 'overrides' => (object) read_overrides(), 'sources' => (object) (read_json(PRODUCT_SOURCES) ?? [])]);
 
     case 'save':
         $user = require_user();

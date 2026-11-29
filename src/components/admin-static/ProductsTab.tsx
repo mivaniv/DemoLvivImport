@@ -20,6 +20,7 @@ const MODES: { value: Mode; label: string }[] = [
   { value: "onorder", label: "Під замовлення" },
 ];
 const PAGE = 50;
+const MAIN_BASE = "\u0000main"; // фільтр «Основна 1С» (не збігається з назвою жодної бази)
 
 type SortKey = "name" | "brand" | "badges";
 type Sort = { key: SortKey; dir: 1 | -1 } | null;
@@ -35,6 +36,7 @@ export function ProductsTab({ onAuthLost }: { onAuthLost: () => void }) {
   const [error, setError] = useState("");
   const [q, setQ] = useState("");
   const [mode, setMode] = useState<Mode>("all");
+  const [base, setBase] = useState(""); // "" — усі бази 1С, MAIN_BASE — основна, інакше назва бази (Interfood)
   const [limit, setLimit] = useState(PAGE);
   const [editing, setEditing] = useState<string | null>(null);
   const [sort, setSort] = useState<Sort>(null);
@@ -42,7 +44,7 @@ export function ProductsTab({ onAuthLost }: { onAuthLost: () => void }) {
 
   useEffect(() => {
     adminCall<ListResponse>("list").then(
-      (r) => setData({ catalog: r.catalog, overrides: r.overrides ?? {} }),
+      (r) => setData({ catalog: r.catalog, overrides: r.overrides ?? {}, sources: r.sources ?? {} }),
       (e) => {
         if (e instanceof AdminError && e.status === 401) onAuthLost();
         else setError(e instanceof AdminError ? e.message : "Не вдалося завантажити товари");
@@ -64,8 +66,10 @@ export function ProductsTab({ onAuthLost }: { onAuthLost: () => void }) {
         if (mode === "hidden" && !o?.hidden) return false;
         if (mode === "label" && !o?.label) return false;
         if (mode === "onorder" && p.inStock) return false;
+        const source = data.sources[p.externalId];
+        if (base && (base === MAIN_BASE ? source : source !== base)) return false;
         const brand = p.brandId ? brands.get(p.brandId) : undefined;
-        const hay = [p.name, o?.name, p.sku, p.barcode, brand].filter(Boolean).join(" ").toLocaleLowerCase("uk");
+        const hay = [p.name, o?.name, p.sku, p.barcode, brand, source].filter(Boolean).join(" ").toLocaleLowerCase("uk");
         return words.every((w) => hay.includes(w));
       })
       .map((p) => {
@@ -84,7 +88,14 @@ export function ProductsTab({ onAuthLost }: { onAuthLost: () => void }) {
       }
       return sort.dir * (badgeWeight(a.eff) - badgeWeight(b.eff)) || byName(a, b);
     });
-  }, [data, q, mode, sort, brands]);
+  }, [data, q, mode, base, sort, brands]);
+
+  // Інші бази 1С і скільки в них товарів (Interfood: 34)
+  const baseCounts = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const name of Object.values(data?.sources ?? {})) m.set(name, (m.get(name) ?? 0) + 1);
+    return m;
+  }, [data]);
 
   if (error) return <p className="rounded-xl bg-red-50 p-4 text-sm text-red-700">{error}</p>;
   if (!data) return <p className="text-sm text-muted">Завантаження товарів…</p>;
@@ -141,9 +152,24 @@ export function ProductsTab({ onAuthLost }: { onAuthLost: () => void }) {
             setLimit(PAGE);
           }}
         />
+        {baseCounts.size > 0 && (
+          <Segmented
+            value={base}
+            options={[
+              { value: "", label: "Усі бази 1С" },
+              { value: MAIN_BASE, label: "Основна 1С" },
+              ...[...baseCounts.keys()].map((name) => ({ value: name, label: name })),
+            ]}
+            onChange={(b) => {
+              setBase(b);
+              setLimit(PAGE);
+            }}
+          />
+        )}
       </div>
       <p className="mt-3 text-xs text-muted">
-        Знайдено {rows.length} з {data.catalog.products.length} · змінено {counts.changed} · приховано {counts.hidden}. Зміни видно на сайті одразу після «Зберегти» і
+        Знайдено {rows.length} з {data.catalog.products.length} · змінено {counts.changed} · приховано {counts.hidden}
+        {[...baseCounts].map(([name, n]) => ` · з ${name} ${n}`).join("")}. Зміни видно на сайті одразу після «Зберегти» і
         зберігаються після щоденного оновлення з 1С.
       </p>
 
@@ -212,6 +238,7 @@ export function ProductsTab({ onAuthLost }: { onAuthLost: () => void }) {
                   </td>
                   <td className="px-3 py-2">
                     <div className="flex flex-wrap gap-1">
+                      {data.sources[p.externalId] && <Pill tone="emerald">{data.sources[p.externalId]}</Pill>}
                       {o?.hidden && <Pill tone="red">Приховано</Pill>}
                       {o && !o.hidden && <Pill tone="brand">Змінено</Pill>}
                       {!p.inStock && <Pill tone="amber">Під замовлення</Pill>}
@@ -255,6 +282,7 @@ export function ProductsTab({ onAuthLost }: { onAuthLost: () => void }) {
           catalog={data.catalog}
           product={current}
           override={data.overrides[current.externalId]}
+          source={data.sources[current.externalId]}
           onAuthLost={onAuthLost}
           onClose={() => setEditing(null)}
           onSaved={(o: Override | null) => {
