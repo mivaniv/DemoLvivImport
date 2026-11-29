@@ -5,6 +5,7 @@ import { getViewer } from "@/lib/auth/session";
 import { PRICE_SORTS, type CatalogState, type Collection, type SortKey } from "@/lib/catalog-params";
 import { buildCategoryTree, categoryScope, type FlatCategory } from "@/lib/category-tree";
 import { db } from "@/lib/db";
+import type { ProductLabel } from "@/lib/product-label";
 
 // Каталог читається з бази на кожен запит: після нічного імпорту зміни видно одразу.
 // Ціни додаються ЛИШЕ для підтверджених клієнтів: для гостей їх немає ні в HTML, ні в даних для браузера.
@@ -35,6 +36,7 @@ export function toCard(row: CardRow, canOrder: boolean) {
   const { price, oldPrice, ...rest } = row;
   return {
     ...rest,
+    label: null as ProductLabel | null, // лички з адмінки — лише в статичній версії (data/products.json)
     price: canOrder && price !== null ? Number(price) : null,
     oldPrice: canOrder && oldPrice !== null ? Number(oldPrice) : null,
   };

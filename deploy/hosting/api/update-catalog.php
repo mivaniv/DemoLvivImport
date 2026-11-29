@@ -3,8 +3,9 @@
 // 1. бере вивантаження 1С (<goods>) і зберігає копію в api/data/imports/:
 //    --source=ТЕКА — прямо з диска, з теки, куди 1С заливає файли по FTP (products_full.XML + photo/);
 //    без --source — одним запитом за посиланням 'feed' з config.php (старий режим, через сайт джерела);
-// 2. перетворює його в data/products.json — той самий алгоритм, що src/importer/feed-to-catalog.ts
-//    (змінюючи щось тут, змініть і там; перевірка збігу — docs/hosting.md);
+// 2. перетворює його в каталог — той самий алгоритм, що src/importer/feed-to-catalog.ts
+//    (змінюючи щось тут, змініть і там; перевірка збігу — docs/hosting.md). Результат як є лягає
+//    в api/data/catalog-base.json, а data/products.json = він + правки менеджерів з адмінки (lib/catalog.php);
 // 3. фото кладе в images_backup/ поруч із сайтом:
 //    з --source — готує сам з оригіналів у photo/ (білий фон, до 1500 px, JPEG), лише нові й змінені;
 //    без --source — докачує відсутні з images_backup/ джерела (або з його теки photo/);
@@ -29,14 +30,12 @@ define('ROOT', dirname(__DIR__)); // public_html демосайту
 const DATA_DIR = __DIR__ . '/data';
 const IMPORTS_DIR = DATA_DIR . '/imports';
 const IMAGES_DIR = ROOT . '/images_backup';
+require __DIR__ . '/lib/catalog.php'; // публікація з правками адмінки, фото, sitemap
 const KEEP_FEEDS = 14;
 const MAX_FEED_BYTES = 200 * 1024 * 1024;
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const IMAGE_PAUSE_US = 1000000; // пауза між запитами фото, щоб не спрацював фаєрвол
 const USER_AGENT = 'lvivimport.com catalog update';
 const PHOTO_MANIFEST = DATA_DIR . '/photos.json'; // фото → контрольна сума оригіналу, з якого воно зроблене
-const PHOTO_MAX_SIDE = 1500;
-const PHOTO_QUALITY = 82;
 const FEED_SETTLE_SEC = 120;      // файл, змінений щойно, ще може заливатись по FTP — чекаємо
 const FEED_STALE_SEC = 36 * 3600; // 1С заливає щоночі; старіший файл — привід написати листа
 
@@ -47,8 +46,6 @@ const MAX_REMOVED_RATIO = 0.3;
 // Вивантаження lvivimport.com: див. src/importer/adapters/goods.ts
 const HIDDEN_CATEGORY = 'ae67cc39-3241-11ec-8102-001e67f8ed26';
 const NOT_BRANDS = ['tea', 'coffe', 'coffee', 'cappuccino', 'horeca'];
-const STATIC_PAGES = ['', '/catalog', '/promo', '/new-products', '/popular', '/brands', '/about', '/reviews', '/contacts',
-    '/payment-and-delivery', '/exchange-and-return', '/terms-of-use', '/privacy-policy'];
 
 final class FeedError extends Exception
 {
@@ -83,7 +80,9 @@ function main(array $args): int
     $now = $opt['now'] !== '' ? new DateTimeImmutable((string) $opt['now']) : new DateTimeImmutable('now');
 
     try {
-        $previous = read_json(ROOT . '/data/products.json') ?? ['categories' => [], 'brands' => [], 'products' => []];
+        // Попередній каталог без правок адмінки: приховані менеджером товари лишаються в ньому
+        // з тими самими id і датою появи й не рахуються як вилучені
+        $previous = read_base() ?? ['categories' => [], 'brands' => [], 'products' => []];
 
         $sourceUrl = null;
         $sourceDir = null;
@@ -153,13 +152,14 @@ function main(array $args): int
             // Крон не показує вивід, тож перевірку видно в журналі
             log_line("ПЕРЕВІРКА: $summary" . ($stale !== null ? "; УВАГА: $stale" : ''));
         } else {
-            write_atomic(ROOT . '/data/products.json', json_out($catalog));
-            write_atomic(ROOT . '/sitemap.xml', sitemap($catalog['products'], (string) ($config['site'] ?? 'https://demo.lvivimport.com')));
+            write_atomic(BASE_CATALOG, json_out($catalog));
+            $public = publish_catalog($catalog, (string) ($config['site'] ?? 'https://lvivimport.com'));
             write_status([
                 'ok' => true,
                 'checkedAt' => iso($now),
                 'updatedAt' => iso($now),
-                'products' => count($catalog['products']),
+                'products' => count($public['products']),
+                'hidden' => count($catalog['products']) - count($public['products']),
                 'categories' => count($catalog['categories']),
                 'brands' => count($catalog['brands']),
                 'created' => $report['created'],
@@ -885,36 +885,6 @@ function source_photo(array $index, string $file): ?string
     return null;
 }
 
-// Як create-backup.php lvivimport.com (білий фон замість прозорого, JPEG), але зі зменшенням
-// до PHOTO_MAX_SIDE і нормальною якістю. Без GD — копія оригіналу як є.
-function convert_photo(string $source, string $target, bool $gd): bool
-{
-    if (filesize($source) > MAX_IMAGE_BYTES * 3) {
-        return false;
-    }
-    if (!$gd) {
-        return @copy($source, $target) && valid_image($target);
-    }
-    $image = @imagecreatefromstring((string) file_get_contents($source));
-    if ($image === false) {
-        return false;
-    }
-    $w = imagesx($image);
-    $h = imagesy($image);
-    $scale = min(1, PHOTO_MAX_SIDE / max($w, $h));
-    $nw = max(1, (int) round($w * $scale));
-    $nh = max(1, (int) round($h * $scale));
-    $out = imagecreatetruecolor($nw, $nh);
-    imagefill($out, 0, 0, imagecolorallocate($out, 255, 255, 255));
-    imagealphablending($out, true);
-    imagecopyresampled($out, $image, 0, 0, 0, 0, $nw, $nh, $w, $h);
-    imagedestroy($image);
-    imageinterlace($out, 1); // у PHP 7.4 параметр — int (strict_types не пропустить true)
-    $ok = @imagejpeg($out, $target, PHOTO_QUALITY);
-    imagedestroy($out);
-    return $ok && valid_image($target);
-}
-
 // [успіх, помилка, чи варто повторити]: повтор лише при збої з'єднання, не при HTTP 4xx/5xx
 function http_to_file(string $url, string $path, int $maxBytes, int $timeout): array
 {
@@ -1032,11 +1002,6 @@ function localize_images(array &$catalog, string $imageBase, bool $dry): array
     return $stats;
 }
 
-function valid_image(string $path): bool
-{
-    return is_file($path) && filesize($path) > 0 && @getimagesize($path) !== false;
-}
-
 // Теки окремих сторінок товарів зі старих збірок: тепер товари показує шаблон product/index.html
 function remove_old_product_dirs(bool $dry): int
 {
@@ -1062,50 +1027,6 @@ function remove_tree(string $dir): void
         is_dir($path) && !is_link($path) ? remove_tree($path) : @unlink($path);
     }
     @rmdir($dir);
-}
-
-// Як src/lib/sitemap-xml.ts (статична збірка, адреси зі скісною рискою)
-function sitemap(array $products, string $site): string
-{
-    $base = rtrim($site, '/');
-    $esc = function (string $s): string {
-        return str_replace(['&', '<'], ['&amp;', '&lt;'], $s);
-    };
-    $rows = [];
-    foreach (STATIC_PAGES as $p) {
-        $rows[] = '  <url><loc>' . $esc($base . $p . ($p !== '' ? '/' : '')) . '</loc><changefreq>weekly</changefreq><priority>' . ($p === '' ? '1.0' : '0.7') . '</priority></url>';
-    }
-    foreach ($products as $p) {
-        $rows[] = '  <url><loc>' . $esc("$base/product/{$p['slug']}/") . '</loc><changefreq>daily</changefreq><priority>0.6</priority></url>';
-    }
-    return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n" . implode("\n", $rows) . "\n</urlset>\n";
-}
-
-function json_out($data): string
-{
-    return json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_LINE_TERMINATORS | JSON_THROW_ON_ERROR);
-}
-
-function read_json(string $path): ?array
-{
-    if (!is_file($path)) {
-        return null;
-    }
-    $data = json_decode((string) file_get_contents($path), true);
-    return is_array($data) ? $data : null;
-}
-
-// Тимчасовий файл → rename: відвідувач ніколи не отримає напівзаписаний файл
-function write_atomic(string $path, string $content): void
-{
-    if (!is_dir(dirname($path)) && !@mkdir(dirname($path), 0755, true)) {
-        throw new RuntimeException('не вдалося створити теку ' . dirname($path));
-    }
-    $tmp = "$path.tmp";
-    if (@file_put_contents($tmp, $content) !== strlen($content) || !@rename($tmp, $path)) {
-        @unlink($tmp);
-        throw new RuntimeException("не вдалося записати $path");
-    }
 }
 
 // Публічний стан оновлення (без посилань і адрес) — його видно на /data/catalog-status.json

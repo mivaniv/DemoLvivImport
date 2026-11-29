@@ -1,6 +1,6 @@
 "use client";
 
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import NotFound from "@/app/not-found";
 import { CatalogLoadError } from "@/components/catalog/CatalogLoadError";
@@ -20,13 +20,21 @@ export function ProductScreen() {
   const slug = section === "product" && rawSlug ? decodeURIComponent(rawSlug) : "";
   const state = useCatalogData();
 
+  const router = useRouter();
+
   const product = state && "data" in state && slug ? findProduct(state.data, slug) : null;
+  // Товар сховано в адмінці з заміною (напр. дублікат) — ведемо на товар-заміну
+  const replacement = state && "data" in state && !product ? state.data.redirects?.[slug] : undefined;
 
   useEffect(() => {
     if (product) document.title = TITLE.replace("%s", product.name);
   }, [product]);
 
-  if (!state) return <ProductSkeleton />;
+  useEffect(() => {
+    if (replacement) router.replace(`/product/${replacement}/`);
+  }, [replacement, router]);
+
+  if (!state || replacement) return <ProductSkeleton />;
   if ("error" in state) return <CatalogLoadError title="Не вдалося завантажити товар" />;
   if (!product) return <NotFound />;
 

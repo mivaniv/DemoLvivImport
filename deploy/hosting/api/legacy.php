@@ -88,6 +88,16 @@ function product_target(string $slug): string
             return '/product/' . $p['slug'] . '/';
         }
     }
+    // Товар сховано в адмінці, але вказано заміну — ведемо на неї
+    $redirects = $catalog['redirects'] ?? [];
+    if ($redirects) {
+        $base = json_decode((string) @file_get_contents(__DIR__ . '/data/catalog-base.json'), true);
+        foreach (is_array($base) ? $base['products'] ?? [] : [] as $p) {
+            if ((($sku !== null && ($p['sku'] ?? null) === $sku) || ($p['slug'] ?? null) === $slug) && isset($redirects[$p['slug']])) {
+                return '/product/' . $redirects[$p['slug']] . '/';
+            }
+        }
+    }
     return '/catalog/'; // товару більше немає
 }
 

@@ -1,14 +1,17 @@
 import type snapshot from "@/data/catalog-snapshot.json";
 import type { CatalogState, Collection, SortKey } from "@/lib/catalog-params";
 import { buildCategoryTree, categoryScope, type FlatCategory } from "@/lib/category-tree";
+import type { ProductLabel } from "@/lib/product-label";
 
 // Каталог статичної версії — чисті функції над даними, без імпорту самого знімка:
 // ними користуються і збірка (catalog.static.ts над знімком), і браузер (каталог, головна,
 // шаблон товару), який бере свіжі дані з /data/products.json — на хостингу їх щодня оновлює крон.
 // Логіка та сама, що в catalog.ts для бази.
 
-export type CatalogData = Pick<typeof snapshot, "categories" | "brands" | "products">;
-export type SnapshotProduct = CatalogData["products"][number];
+type SnapshotJson = Pick<typeof snapshot, "categories" | "brands" | "products">;
+// label — личка з адмінки; redirects — адреси прихованих товарів → товар-заміна (api/lib/catalog.php)
+export type SnapshotProduct = SnapshotJson["products"][number] & { label?: ProductLabel | null };
+export type CatalogData = Omit<SnapshotJson, "products"> & { products: SnapshotProduct[]; redirects?: Record<string, string> };
 
 type Index = {
   brandById: Map<number, CatalogData["brands"][number]>;
@@ -44,6 +47,7 @@ export function cardOf(data: CatalogData, p: SnapshotProduct) {
     isPopular: p.isPopular,
     isNew: p.isNew,
     isSale: p.isSale,
+    label: p.label ?? null,
     price: null as number | null,
     oldPrice: null as number | null,
     brand: brand ? { name: brand.name, slug: brand.slug } : null,

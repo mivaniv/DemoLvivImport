@@ -13,6 +13,7 @@ import { SectionHeader } from "@/components/ui/SectionHeader";
 import { MAIN_PHONE, PRODUCT_PERKS } from "@/content/company";
 import type { ProductCardData } from "@/lib/catalog";
 import { B2B_ENABLED } from "@/lib/features";
+import type { ProductLabel } from "@/lib/product-label";
 
 // Сторінка товару без завантаження даних: її рендерить і сервер (product/[slug]/page.server.tsx),
 // і шаблон статичної збірки в браузері (ProductScreen) — тому тут немає звернень до бази чи сесії.
@@ -32,6 +33,7 @@ export type ProductDetailsData = {
   isPopular: boolean;
   isNew: boolean;
   isSale: boolean;
+  label?: ProductLabel | null;
   price: number | null;
   oldPrice: number | null;
   images: { url: string; alt: string | null }[];
@@ -74,7 +76,7 @@ export function ProductDetails({ product, similar, viewer }: Props) {
 
       <div className="mt-5 grid gap-6 lg:grid-cols-[1.25fr_1fr] lg:gap-8">
         <div className="relative">
-          <Badges isPopular={product.isPopular} isNew={product.isNew} isSale={product.isSale} className="absolute right-3 top-3 z-10" />
+          <Badges isPopular={product.isPopular} isNew={product.isNew} isSale={product.isSale} label={product.label} className="absolute right-3 top-3 z-10" />
           <ProductGallery images={product.images} name={product.name} />
         </div>
 

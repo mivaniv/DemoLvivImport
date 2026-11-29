@@ -156,7 +156,14 @@ jobs:
           VARS_JSON: ${{ toJSON(vars) }}
           FORM_FROM_EMAIL: ${{ vars.FORM_FROM_EMAIL || 'noreply@lvivimport.com' }}
           IMPORT_SOURCE_URL: ${{ secrets.IMPORT_SOURCE_URL }}
+          # Код для створення першого власника адмінки (/admin/). На сервер іде лише його SHA-256.
+          ADMIN_SETUP_CODE: ${{ secrets.ADMIN_SETUP_CODE }}
         run: |
+          SETUP=$(printf '%s' "$ADMIN_SETUP_CODE" | tr -d '[:space:]')
+          if [ -n "$SETUP" ] && [ ${#SETUP} -lt 12 ]; then
+            echo "::error::ADMIN_SETUP_CODE має бути щонайменше 12 символів"; exit 1
+          fi
+          SETUP_HASH=$([ -n "$SETUP" ] && printf '%s' "$SETUP" | sha256sum | cut -d' ' -f1 || true)
           TO=$(printf '%s' "$FORM_TO_EMAIL" | tr -d '[:space:]')
           FROM=$(printf '%s' "$FORM_FROM_EMAIL" | tr -d '[:space:]')
           FEED=$(printf '%s' "$IMPORT_SOURCE_URL" | tr -d '[:space:]')
@@ -172,8 +179,8 @@ jobs:
             echo "::error::IMPORT_SOURCE_URL має починатись з https:// або http://"; exit 1
           fi
           # Посилання — у base64: будь-які лапки й скісні в ньому не зламають PHP-файл
-          printf "<?php\nreturn ['to' => '%s', 'from' => '%s', 'feed' => base64_decode('%s'), 'site' => '%s'];\n" \
-            "$TO" "$FROM" "$(printf '%s' "$FEED" | base64 -w0)" "$SITE" > site/api/config.php
+          printf "<?php\nreturn ['to' => '%s', 'from' => '%s', 'feed' => base64_decode('%s'), 'site' => '%s', 'adminSetup' => '%s'];\n" \
+            "$TO" "$FROM" "$(printf '%s' "$FEED" | base64 -w0)" "$SITE" "$SETUP_HASH" > site/api/config.php
 
       # Заливаються лише змінені файли, пачками по 50 у FTP_PARALLEL з'єднань (curl).
       # Що змінилось, визначає deploy-manifest.txt на сервері: контрольні суми SHA-256 уже залитих файлів;

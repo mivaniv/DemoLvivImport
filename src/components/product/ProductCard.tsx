@@ -39,7 +39,7 @@ export function ProductCard({ product, variant = "full", canOrder = false }: Pro
     return (
       <article className="flex gap-4 rounded-2xl border border-line bg-white p-4 transition hover:shadow-lg hover:shadow-brand-600/5 sm:gap-6">
         <ProductLink slug={product.slug} className="relative block size-28 shrink-0 sm:size-36">
-          <Badges isPopular={product.isPopular} isNew={product.isNew} isSale={product.isSale} className="absolute left-0 top-0 z-10" />
+          <Badges isPopular={product.isPopular} isNew={product.isNew} isSale={product.isSale} label={product.label} className="absolute left-0 top-0 z-10" />
           <ProductImage src={image?.url} alt={image?.alt ?? product.name} sizes="144px" />
         </ProductLink>
         <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-center sm:gap-6">
@@ -62,7 +62,7 @@ export function ProductCard({ product, variant = "full", canOrder = false }: Pro
   return (
     <article className="group flex h-full flex-col rounded-2xl border border-line bg-white p-3 transition hover:-translate-y-0.5 hover:shadow-lg hover:shadow-brand-600/5 sm:p-4">
       <ProductLink slug={product.slug} className="relative mb-3 block aspect-square overflow-hidden rounded-xl">
-        <Badges isPopular={product.isPopular} isNew={product.isNew} isSale={product.isSale} className="absolute left-2 top-2 z-10" />
+        <Badges isPopular={product.isPopular} isNew={product.isNew} isSale={product.isSale} label={product.label} className="absolute left-2 top-2 z-10" />
         <ProductImage
           src={image?.url}
           alt={image?.alt ?? product.name}
