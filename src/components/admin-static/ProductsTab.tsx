@@ -1,8 +1,9 @@
 "use client";
 
-import { Search } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Search } from "lucide-react";
 import Image from "next/image";
 import { useEffect, useMemo, useState } from "react";
+import { BulkBar } from "@/components/admin-static/BulkBar";
 import { ProductEditor } from "@/components/admin-static/ProductEditor";
 import { AdminError, adminCall, applyOverride, type ListResponse, type Override } from "@/components/admin-static/api";
 import { GhostButton, Segmented, inputClass } from "@/components/admin-static/controls";
@@ -20,6 +21,15 @@ const MODES: { value: Mode; label: string }[] = [
 ];
 const PAGE = 50;
 
+type SortKey = "name" | "brand" | "badges";
+type Sort = { key: SortKey; dir: 1 | -1 } | null;
+const collator = new Intl.Collator("uk", { sensitivity: "base", numeric: true });
+
+// Вага позначок для сортування: власна личка > Акція > Новинка > Хіт
+function badgeWeight(p: { label?: unknown; isSale: boolean; isNew: boolean; isPopular: boolean }) {
+  return (p.label ? 8 : 0) + (p.isSale ? 4 : 0) + (p.isNew ? 2 : 0) + (p.isPopular ? 1 : 0);
+}
+
 export function ProductsTab({ onAuthLost }: { onAuthLost: () => void }) {
   const [data, setData] = useState<ListResponse | null>(null);
   const [error, setError] = useState("");
@@ -27,6 +37,8 @@ export function ProductsTab({ onAuthLost }: { onAuthLost: () => void }) {
   const [mode, setMode] = useState<Mode>("all");
   const [limit, setLimit] = useState(PAGE);
   const [editing, setEditing] = useState<string | null>(null);
+  const [sort, setSort] = useState<Sort>(null);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
     adminCall<ListResponse>("list").then(
@@ -40,19 +52,39 @@ export function ProductsTab({ onAuthLost }: { onAuthLost: () => void }) {
 
   const categories = useMemo(() => new Map((data?.catalog.categories ?? []).map((c) => [c.id, c.name])), [data]);
 
+  const brands = useMemo(() => new Map((data?.catalog.brands ?? []).map((b) => [b.id, b.name])), [data]);
+
   const rows = useMemo(() => {
     if (!data) return [];
     const words = q.toLocaleLowerCase("uk").trim().split(/\s+/).filter(Boolean);
-    return data.catalog.products.filter((p) => {
-      const o = data.overrides[p.externalId];
-      if (mode === "changed" && !o) return false;
-      if (mode === "hidden" && !o?.hidden) return false;
-      if (mode === "label" && !o?.label) return false;
-      if (mode === "onorder" && p.inStock) return false;
-      const hay = [p.name, o?.name, p.sku, p.barcode].filter(Boolean).join(" ").toLocaleLowerCase("uk");
-      return words.every((w) => hay.includes(w));
+    const found = data.catalog.products
+      .filter((p) => {
+        const o = data.overrides[p.externalId];
+        if (mode === "changed" && !o) return false;
+        if (mode === "hidden" && !o?.hidden) return false;
+        if (mode === "label" && !o?.label) return false;
+        if (mode === "onorder" && p.inStock) return false;
+        const brand = p.brandId ? brands.get(p.brandId) : undefined;
+        const hay = [p.name, o?.name, p.sku, p.barcode, brand].filter(Boolean).join(" ").toLocaleLowerCase("uk");
+        return words.every((w) => hay.includes(w));
+      })
+      .map((p) => {
+        const o = data.overrides[p.externalId];
+        return { p, o, eff: applyOverride(p, o), brand: p.brandId ? brands.get(p.brandId) : undefined };
+      });
+    if (!sort) return found;
+    type Row = (typeof found)[number];
+    const byName = (a: Row, b: Row) => collator.compare(a.eff.name, b.eff.name);
+    return found.sort((a, b) => {
+      if (sort.key === "name") return sort.dir * byName(a, b);
+      if (sort.key === "brand") {
+        // без виробника — завжди в кінці
+        if (!a.brand !== !b.brand) return a.brand ? -1 : 1;
+        return sort.dir * collator.compare(a.brand ?? "", b.brand ?? "") || byName(a, b);
+      }
+      return sort.dir * (badgeWeight(a.eff) - badgeWeight(b.eff)) || byName(a, b);
     });
-  }, [data, q, mode]);
+  }, [data, q, mode, sort, brands]);
 
   if (error) return <p className="rounded-xl bg-red-50 p-4 text-sm text-red-700">{error}</p>;
   if (!data) return <p className="text-sm text-muted">Завантаження товарів…</p>;
@@ -62,6 +94,29 @@ export function ProductsTab({ onAuthLost }: { onAuthLost: () => void }) {
     hidden: Object.values(data.overrides).filter((o) => o.hidden).length,
   };
   const current = editing ? data.catalog.products.find((p) => p.externalId === editing) : undefined;
+  const allFound = rows.length > 0 && rows.every((r) => selected.has(r.p.externalId));
+  const toggle = (id: string) =>
+    setSelected((s) => {
+      const n = new Set(s);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+  const sortBy = (key: SortKey) => {
+    // зростання → спадання → порядок 1С
+    setSort((s) => (s?.key !== key ? { key, dir: 1 } : s.dir === 1 ? { key, dir: -1 } : null));
+    setLimit(PAGE);
+  };
+  const sortHeader = (key: SortKey, title: string) => {
+    const Icon = sort?.key !== key ? ArrowUpDown : sort.dir === 1 ? ArrowUp : ArrowDown;
+    return (
+      <th className="px-3 py-2" aria-sort={sort?.key !== key ? "none" : sort.dir === 1 ? "ascending" : "descending"}>
+        <button type="button" onClick={() => sortBy(key)} className={`inline-flex items-center gap-1 uppercase hover:text-ink ${sort?.key === key ? "text-ink" : ""}`}>
+          {title} <Icon className="size-3.5" />
+        </button>
+      </th>
+    );
+  };
 
   return (
     <div>
@@ -93,22 +148,51 @@ export function ProductsTab({ onAuthLost }: { onAuthLost: () => void }) {
       </p>
 
       <div className="mt-4 overflow-x-auto rounded-2xl border border-line bg-white">
-        <table className="w-full min-w-[720px] text-sm">
+        <table className="w-full min-w-[860px] text-sm">
           <thead className="bg-canvas text-left text-xs uppercase text-muted">
             <tr>
-              <th className="px-3 py-2">Товар</th>
-              <th className="px-3 py-2">Позначки</th>
+              <th className="w-10 px-3 py-2">
+                <input
+                  type="checkbox"
+                  className="size-4 accent-brand-600"
+                  aria-label="Вибрати всі знайдені"
+                  title="Вибрати всі знайдені"
+                  checked={allFound}
+                  disabled={rows.length === 0}
+                  onChange={() =>
+                    setSelected((s) => {
+                      const n = new Set(s);
+                      for (const r of rows) {
+                        if (allFound) n.delete(r.p.externalId);
+                        else n.add(r.p.externalId);
+                      }
+                      return n;
+                    })
+                  }
+                />
+              </th>
+              {sortHeader("name", "Товар")}
+              {sortHeader("brand", "Виробник")}
+              {sortHeader("badges", "Позначки")}
               <th className="px-3 py-2">Стан</th>
               <th className="px-3 py-2" />
             </tr>
           </thead>
           <tbody>
-            {rows.slice(0, limit).map((p) => {
-              const o = data.overrides[p.externalId];
-              const eff = applyOverride(p, o);
+            {rows.slice(0, limit).map(({ p, o, eff, brand }) => {
               const img = eff.images[0]?.url;
+              const isSelected = selected.has(p.externalId);
               return (
-                <tr key={p.externalId} className={`border-t border-line ${o?.hidden ? "bg-slate-50 text-muted" : ""}`}>
+                <tr key={p.externalId} className={`border-t border-line ${isSelected ? "bg-brand-50" : o?.hidden ? "bg-slate-50 text-muted" : ""}`}>
+                  <td className="px-3 py-2">
+                    <input
+                      type="checkbox"
+                      className="size-4 accent-brand-600"
+                      aria-label={`Вибрати ${eff.name}`}
+                      checked={isSelected}
+                      onChange={() => toggle(p.externalId)}
+                    />
+                  </td>
                   <td className="px-3 py-2">
                     <div className="flex items-center gap-3">
                       <div className="relative size-12 shrink-0 overflow-hidden rounded-lg bg-canvas">
@@ -122,6 +206,7 @@ export function ProductsTab({ onAuthLost }: { onAuthLost: () => void }) {
                       </div>
                     </div>
                   </td>
+                  <td className="px-3 py-2 text-sm">{brand ?? <span className="text-muted">—</span>}</td>
                   <td className="px-3 py-2">
                     <Badges isPopular={eff.isPopular} isNew={eff.isNew} isSale={eff.isSale} label={eff.label} />
                   </td>
@@ -146,6 +231,22 @@ export function ProductsTab({ onAuthLost }: { onAuthLost: () => void }) {
         <div className="mt-4 text-center">
           <GhostButton onClick={() => setLimit(limit + PAGE)}>Показати ще ({rows.length - limit})</GhostButton>
         </div>
+      )}
+
+      {selected.size > 0 && (
+        <BulkBar
+          ids={[...selected]}
+          onClear={() => setSelected(new Set())}
+          onAuthLost={onAuthLost}
+          onApplied={(changed) => {
+            const overrides = { ...data.overrides };
+            for (const [id, o] of Object.entries(changed)) {
+              if (o) overrides[id] = o;
+              else delete overrides[id];
+            }
+            setData({ ...data, overrides });
+          }}
+        />
       )}
 
       {current && (

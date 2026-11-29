@@ -353,6 +353,16 @@ function describe_changes(?array $old, ?array $new): array
     return $out;
 }
 
+function plural_products(int $n): string
+{
+    $d = $n % 10;
+    $dd = $n % 100;
+    if ($d === 1 && $dd !== 11) {
+        return 'товар';
+    }
+    return ($d >= 2 && $d <= 4 && ($dd < 12 || $dd > 14)) ? 'товари' : 'товарів';
+}
+
 // Завантажені фото, на які більше не посилається жодна правка
 function remove_unused_media(array $urls, array $overrides): void
 {
@@ -499,6 +509,142 @@ switch ($action) {
             history_add($user, 'product', ['externalId' => $externalId, 'sku' => $product['sku'] ?? '', 'product' => $new['name'] ?? $product['name'], 'changes' => $changes]);
         }
         reply(200, ['ok' => true, 'override' => $overrides[$externalId] ?? null, 'changes' => $changes]);
+
+    case 'bulk':
+        // Масова зміна вибраних товарів: позначки, личка, приховати/показати, «усе як у 1С».
+        // Кожна правка проходить той самий normalize_override, що й поштучне «Зберегти».
+        $user = require_user();
+        $ids = $in['externalIds'] ?? null;
+        $patch = $in['patch'] ?? null;
+        if (!is_array($ids) || !$ids || count($ids) > 5000 || !is_array($patch) || !$patch) {
+            fail('Некоректний запит');
+        }
+        $ids = array_values(array_unique(array_filter($ids, 'is_string')));
+        $reset = ($patch['reset'] ?? false) === true;
+        $flagPatch = $patch['flags'] ?? [];
+        if (!is_array($flagPatch)) {
+            fail('Некоректна позначка');
+        }
+        foreach ($flagPatch as $k => $v) {
+            if (!in_array($k, ['sale', 'new', 'popular'], true) || ($v !== null && !is_bool($v))) {
+                fail('Некоректна позначка');
+            }
+        }
+        $hasLabel = array_key_exists('label', $patch);
+        if ($hasLabel && $patch['label'] !== null && (!is_array($patch['label']) || trim((string) ($patch['label']['text'] ?? '')) === '')) {
+            fail('Личка: вкажіть текст');
+        }
+        $hidden = $patch['hidden'] ?? null;
+        if ($hidden !== null && !is_bool($hidden)) {
+            fail('Некоректний запит');
+        }
+        if (!$reset && !$flagPatch && !$hasLabel && $hidden === null) {
+            fail('Не вибрано, що змінити');
+        }
+
+        $lock = lock_or_fail();
+        $base = read_base();
+        if ($base === null) {
+            fail('Каталог ще не зібрано', 503);
+        }
+        if (!is_file(BASE_CATALOG)) {
+            write_atomic(BASE_CATALOG, json_out($base));
+        }
+        $byId = [];
+        foreach ($base['products'] as $p) {
+            $byId[$p['externalId'] ?? ''] = $p;
+        }
+        $slugs = array_flip(array_column($base['products'], 'slug'));
+        foreach ($ids as $id) {
+            if (!isset($byId[$id])) {
+                fail('Частини вибраних товарів уже немає в 1С — оновіть сторінку', 404);
+            }
+        }
+        $overrides = read_overrides();
+        $freed = [];
+        $result = [];
+        $changed = 0;
+        $skus = [];
+        foreach ($ids as $id) {
+            $product = $byId[$id];
+            $old = $overrides[$id] ?? null;
+            $cur = $old ?? [];
+            unset($cur['updatedAt'], $cur['updatedBy']);
+            if ($reset) {
+                $next = [];
+            } else {
+                $next = $cur;
+                foreach ($flagPatch as $k => $v) {
+                    if ($v === null) {
+                        unset($next['flags'][$k]);
+                    } else {
+                        $next['flags'][$k] = $v;
+                    }
+                }
+                if ($hasLabel) {
+                    if ($patch['label'] === null) {
+                        unset($next['label']);
+                    } else {
+                        $next['label'] = $patch['label'];
+                    }
+                }
+                if ($hidden === true) {
+                    $next['hidden'] = true;
+                } elseif ($hidden === false) {
+                    unset($next['hidden'], $next['replacedBy']);
+                }
+                // заміна, якої вже немає в 1С, не має зривати всю масову зміну
+                if (isset($next['replacedBy']) && !isset($slugs[$next['replacedBy']])) {
+                    unset($next['replacedBy']);
+                }
+            }
+            $new = normalize_override($next, $product, $base);
+            if ($new === ($cur ?: null)) {
+                $result[$id] = $old;
+                continue;
+            }
+            $changed++;
+            if (count($skus) < 10) {
+                $skus[] = (string) ($product['sku'] ?? '');
+            }
+            $freed = array_merge($freed, array_diff($old['images'] ?? [], $new['images'] ?? []));
+            if ($new === null) {
+                unset($overrides[$id]);
+            } else {
+                $overrides[$id] = $new + ['updatedAt' => date('c'), 'updatedBy' => $user['login']];
+            }
+            $result[$id] = $overrides[$id] ?? null;
+        }
+        if ($changed > 0) {
+            write_overrides($overrides);
+            publish_catalog($base, $site);
+        }
+        flock($lock, LOCK_UN);
+        fclose($lock);
+        if ($changed > 0) {
+            remove_unused_media(array_values(array_unique($freed)), $overrides);
+            $flagName = ['sale' => 'Акція', 'new' => 'Новинка', 'popular' => 'Хіт'];
+            $changes = [];
+            if ($reset) {
+                $changes[] = 'усе як у 1С';
+            } else {
+                foreach ($flagPatch as $k => $v) {
+                    $changes[] = "{$flagName[$k]}: " . ($v === true ? 'так' : ($v === false ? 'ні' : 'як у 1С'));
+                }
+                if ($hasLabel) {
+                    $changes[] = $patch['label'] === null ? 'личку прибрано' : 'личка «' . trim((string) $patch['label']['text']) . '»';
+                }
+                if ($hidden !== null) {
+                    $changes[] = $hidden ? 'сховано з сайту' : 'знову показано';
+                }
+            }
+            history_add($user, 'bulk', [
+                'sku' => implode(', ', $skus) . ($changed > count($skus) ? ', …' : ''),
+                'product' => "Масова зміна: $changed " . plural_products($changed),
+                'changes' => $changes,
+            ]);
+        }
+        reply(200, ['ok' => true, 'overrides' => (object) $result, 'changed' => $changed]);
 
     case 'upload':
         require_user();

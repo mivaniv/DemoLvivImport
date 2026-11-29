@@ -37,6 +37,16 @@ export async function Header() {
           <NavLinks className="ml-6 hidden items-center gap-7 text-sm font-medium lg:flex" />
 
           <div className="ml-auto flex items-center gap-2 sm:gap-3">
+            {/* Вхід: поки B2B вимкнено — це вхід в адмінку менеджерів (/admin/), з B2B — кабінет клієнта */}
+            <Link
+              href={B2B_ENABLED ? "/account" : "/admin/"}
+              className="inline-flex h-10 items-center gap-2 rounded-lg border border-line px-3 text-sm font-medium transition hover:border-brand-200 hover:text-brand-600"
+              aria-label={viewer ? "Особистий кабінет" : "Увійти"}
+            >
+              <UserRound className="size-4" />
+              <span className="hidden max-w-36 truncate md:inline">{viewer ? viewer.company : "Увійти"}</span>
+            </Link>
+
             <Link
               href="/catalog?focus=search"
               aria-label="Пошук товарів"
@@ -44,18 +54,6 @@ export async function Header() {
             >
               <Search className="size-4" />
             </Link>
-
-            {/* Поки B2B вимкнено, вхід не рекламуємо; адміністратор заходить за прямим посиланням /account/login */}
-            {(B2B_ENABLED || viewer) && (
-              <Link
-                href={viewer?.role === "ADMIN" && !B2B_ENABLED ? "/admin" : "/account"}
-                className="inline-flex h-10 items-center gap-2 rounded-lg border border-line px-3 text-sm font-medium transition hover:border-brand-200 hover:text-brand-600"
-                aria-label={viewer ? "Особистий кабінет" : "Увійти"}
-              >
-                <UserRound className="size-4" />
-                <span className="hidden max-w-36 truncate md:inline">{viewer ? viewer.company : "Увійти"}</span>
-              </Link>
-            )}
 
             {!B2B_ENABLED && <RequestCartButton />}
 
