@@ -3,7 +3,7 @@
 // 1. бере вивантаження 1С (<goods>) і зберігає копію в api/data/imports/:
 //    --source=ТЕКА — прямо з диска, з теки, куди 1С заливає файли по FTP (products_full.XML + photo/);
 //    без --source — одним запитом за посиланням 'feed' з config.php (старий режим, через сайт джерела);
-//    інші бази 1С — теки-сусіди «<тека>+Назва» (files+Interfood) або --extra-source=ТЕКА: їхні товари
+//    інші бази 1С — теки-сусіди «<тека> Назва» чи «<тека>+Назва» («files Interfood») або --extra-source=ТЕКА: їхні товари
 //    дописуються до основних, дублікати основної (той самий UUID чи штрихкод) пропускаються (merge_feeds);
 // 2. перетворює його в каталог — той самий алгоритм, що src/importer/feed-to-catalog.ts
 //    (змінюючи щось тут, змініть і там; перевірка збігу — docs/hosting.md). Результат як є лягає
@@ -109,7 +109,7 @@ function main(array $args): int
             if ($now->getTimestamp() - $feedTime > FEED_STALE_SEC) {
                 $stale = 'Файл 1С не оновлювався з ' . date('d.m.Y H:i', $feedTime) . ' — каталог зібрано з нього. Перевірте вивантаження з 1С.';
             }
-            // Інші бази 1С: теки-сусіди «files+Назва» (або --extra-source) — товари додаються до основних
+            // Інші бази 1С: теки-сусіди «files Назва» / «files+Назва» (або --extra-source) — товари додаються до основних
             $extraDirs = $opt['extra-source'] ? array_map(function ($d) {
                 return rtrim($d, '/');
             }, $opt['extra-source']) : sibling_sources($sourceDir);
@@ -810,15 +810,17 @@ function read_local_feed(string $dir, ?string $copyDir): array
     return [$text, $mtime];
 }
 
-// ---------- Кілька баз 1С: основна (--source) + додаткові (теки «files+Назва») ----------
+// ---------- Кілька баз 1С: основна (--source) + додаткові (теки «files Назва» / «files+Назва») ----------
 
-// Теки-сусіди основної з назвою «<основна>+<Назва>», напр. files+Interfood
+// Теки-сусіди основної з назвою «<основна> <Назва>» чи «<основна>+<Назва>», напр. «files Interfood»
 function sibling_sources(string $sourceDir): array
 {
     $dirs = [];
     $base = basename($sourceDir);
     foreach (scandir(dirname($sourceDir)) ?: [] as $name) {
-        if (strpos($name, "$base+") === 0 && strlen($name) > strlen($base) + 1 && is_dir(dirname($sourceDir) . "/$name")) {
+        $sep = substr($name, strlen($base), 1);
+        if (strpos($name, $base) === 0 && ($sep === ' ' || $sep === '+') && trim(substr($name, strlen($base) + 1)) !== ''
+            && is_dir(dirname($sourceDir) . "/$name")) {
             $dirs[] = dirname($sourceDir) . "/$name";
         }
     }
@@ -837,7 +839,8 @@ function add_extra_sources(string $mainText, string $mainDir, array $dirs, DateT
     $meta = [];
     foreach ($dirs as $i => $dir) {
         $name = basename($dir);
-        $label = preg_match('/\+(.+)$/', $name, $m) ? $m[1] : $name;
+        // «files Interfood» / «files+Interfood» → Interfood; тека без роздільника — як є
+        $label = preg_match('/^\S+?[+ ]+(\S.*)$/u', $name, $m) ? trim($m[1]) : $name;
         $key = preg_replace('/[^a-z0-9]/', '', slugify($label)) ?: 'src' . ($i + 1);
         while (isset($photoDirs[$key])) {
             $key .= 'x';
