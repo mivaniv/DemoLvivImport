@@ -50,7 +50,7 @@ domains/lvivimport.com/
 3. **GitHub → Settings → Environments → New environment `production`:**
    - Required reviewers — ви; Deployment branches — `main`;
    - секрети:
-     - `FTP_SERVER` = `rocket-da8.hostsila.org` (як у середовищі `hosting`);
+     - `FTP_SERVER` = `pl-rocket-da6.hostsila.org` (як у середовищі `hosting`);
      - `FTP_USERNAME` = `supclaude@lvivimport.com`, `FTP_PASSWORD` — його пароль;
      - `FTP_DIR` = `/lvivimport.com/public_html_new/` (шлях від кореневої теки акаунта);
    - розділ **Environment variables** → `FORM_TO_EMAIL` (куди йдуть заявки, напр. `info@lvivimport.com`; внесена як секрет — теж спрацює).
