@@ -100,7 +100,7 @@ jobs:
           FTP_SERVER=$(printf '%s' "$FTP_SERVER" | tr -d '[:space:]' | sed -E 's#^[A-Za-z]+://##; s#/.*$##')
           FTP_DIR=$(printf '%s' "$FTP_DIR" | tr -d '[:space:]')
           if printf '%s' "$FTP_SERVER" | LC_ALL=C grep -q '[^A-Za-z0-9.:-]'; then
-            echo "::error::FTP_SERVER містить недопустимі символи (можливо, кирилиця). Введіть секрет заново латиницею, напр. rocket-da8.hostsila.org"; exit 1
+            echo "::error::FTP_SERVER містить недопустимі символи (можливо, кирилиця). Введіть секрет заново латиницею, напр. pl-rocket-da6.hostsila.org"; exit 1
           fi
           echo "FTP_HOST=$FTP_SERVER" >> "$GITHUB_ENV"
           echo "FTP_PATH=$FTP_DIR" >> "$GITHUB_ENV"
@@ -122,7 +122,7 @@ jobs:
 
           if ! RAW=$(list); then
             HINT=""
-            grep -qi 'certificate' "$RUNNER_TEMP/ftp.err" && HINT=" Сертифікат FTPS виданий на інше ім'я — вкажіть у FTP_SERVER ім'я сервера з сертифіката (напр. rocket-da8.hostsila.org)."
+            grep -qi 'certificate' "$RUNNER_TEMP/ftp.err" && HINT=" Сертифікат FTPS виданий на інше ім'я — вкажіть у FTP_SERVER ім'я сервера з сертифіката (напр. pl-rocket-da6.hostsila.org)."
             echo "::error::Не вдалося прочитати теку FTP_DIR на сервері: $(head -1 "$RUNNER_TEMP/ftp.err").$HINT"; exit 1
           fi
           LIST=$(printf '%s\n' "$RAW" | tr -d '\r' | sed 's#.*/##' | grep -v '^$' || true)

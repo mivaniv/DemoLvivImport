@@ -19,7 +19,7 @@
 
 1. FTP-акаунт з коренем `/home/<користувач>/domains/` (зараз так і налаштовано).
 2. У теці сайту `domains/lvivimport.com/public_html/` лежить **порожній файл `lvivimport-site.txt`**. Це позначка: workflow заливає лише в теку, де вона є, і відмовляється, якщо в теці є WordPress/PHP (`wp-config.php`, `index.php`, `wp-admin`…).
-3. FTP-сервер — ім'я сервера HostPro з сертифіката FTPS (`rocket-da8.hostsila.org`).
+3. FTP-сервер — ім'я сервера HostPro з сертифіката FTPS (`pl-rocket-da6.hostsila.org`; до грудня 2026 — `rocket-da8.hostsila.org`).
 
 ### 2. GitHub: підтвердження перед заливкою
 
